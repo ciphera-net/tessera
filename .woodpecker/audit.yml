@@ -140,6 +140,12 @@ steps:
         d=$(nm -C target/debug/tessera-sidecar | grep -c curve25519_dalek || true)
         echo "crypto_bigint symbols: $n (must be 0); curve25519_dalek symbols: $d (control, must be > 0)"
         [ "$n" = 0 ] && [ "$d" -gt 0 ]
+        # RUSTSEC-2026-0620 is ignored on the claim that curve25519-dalek's AVX-512 backend is not compiled (it needs
+        # a nightly compiler). Its modules are named spec_avx512ifma_avx512vl; the AVX2 ones beside them are the control.
+        v=$(nm -C target/debug/tessera-sidecar | grep -c 'curve25519_dalek.*avx512' || true)
+        w=$(nm -C target/debug/tessera-sidecar | grep -c 'curve25519_dalek.*avx2' || true)
+        echo "AVX-512 backend symbols: $v (must be 0); AVX2 backend symbols: $w (control, must be > 0)"
+        [ "$v" = 0 ] && [ "$w" -gt 0 ]
       - |
         # Report the hit rate rather than assume it. `|| true` because a stats
         # read must never fail a green build.

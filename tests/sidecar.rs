@@ -3,8 +3,8 @@
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
-use std::process::{Child, Command};
-use std::time::Duration;
+use std::process::{Child, Command, ExitStatus};
+use std::time::{Duration, Instant};
 
 use base64::prelude::*;
 use opaque_ke::{
@@ -231,6 +231,73 @@ fn connections_past_the_cap_are_refused() {
         matches!(r, Ok(0)) || r.is_err(),
         "connection past the cap must be closed by the server"
     );
+}
+
+/// Ask the sidecar to stop the way an orchestrator does.
+fn ask_to_stop(sidecar: &Sidecar) {
+    let status = Command::new("kill")
+        .args(["-TERM", &sidecar.0.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+/// The exit status, if the sidecar leaves by itself within `limit`.
+fn exit_within(sidecar: &mut Sidecar, limit: Duration) -> Option<ExitStatus> {
+    let end = Instant::now() + limit;
+    while Instant::now() < end {
+        if let Some(status) = sidecar.0.try_wait().unwrap() {
+            return Some(status);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    None
+}
+
+/// One answered frame: the sidecar is serving, and has counted this connection.
+fn assert_served(stream: &mut UnixStream) {
+    write_frame(stream, b"not json").unwrap();
+    let resp: Response = serde_json::from_slice(&read_frame(stream).unwrap()).unwrap();
+    assert!(matches!(resp, Response::Error { .. }));
+}
+
+#[test]
+fn stop_request_waits_for_a_connected_client() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut sidecar, socket) =
+        start_sidecar_with_env(dir.path(), &[("TESSERA_STOP_LINGER_MS", "0")]);
+    let mut stream = UnixStream::connect(&socket).unwrap();
+    assert_served(&mut stream);
+
+    ask_to_stop(&sidecar);
+    assert!(
+        exit_within(&mut sidecar, Duration::from_millis(500)).is_none(),
+        "the sidecar must not leave while a client is connected"
+    );
+    assert_served(&mut stream);
+
+    drop(stream);
+    let status = exit_within(&mut sidecar, Duration::from_secs(5))
+        .expect("the sidecar must leave once its last client is gone");
+    assert!(status.success(), "a requested stop is a clean exit");
+}
+
+#[test]
+fn stop_request_without_clients_still_serves_a_late_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut sidecar, socket) =
+        start_sidecar_with_env(dir.path(), &[("TESSERA_STOP_LINGER_MS", "1500")]);
+
+    ask_to_stop(&sidecar);
+    std::thread::sleep(Duration::from_millis(500));
+    // A server that is still draining opens its first connection only now.
+    let mut late = UnixStream::connect(&socket).expect("still accepting during the linger");
+    assert_served(&mut late);
+    drop(late);
+
+    let status = exit_within(&mut sidecar, Duration::from_secs(5))
+        .expect("the sidecar must leave after the linger");
+    assert!(status.success(), "a requested stop is a clean exit");
 }
 
 #[test]

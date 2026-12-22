@@ -38,6 +38,7 @@ supply-chain posture. Versions are as observed in the lockfiles at the Phase-4 H
 | `serde`/`serde_json` | 1.x | Apache-2.0/MIT | wire (de)serialization | Widely used |
 | `base64` | 0.22 | Apache-2.0/MIT | blob/index encoding | Widely used |
 | `thiserror` | 1.x | Apache-2.0/MIT | error types | Widely used |
+| `signal-hook` | 0.4.4 | Apache-2.0/MIT | the sidecar's `SIGTERM` handler (Unix only, not in the wasm build) | Widely used |
 
 ### Rust — `tessera-wasm` (browser core, in `tessera-ts`)
 | Crate | Version | License | Role |
