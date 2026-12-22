@@ -87,7 +87,15 @@ tessera-sidecar serve /run/tessera/tessera.sock /path/to/server-setup.bin
 ```
 
 Optional tuning via env vars: `TESSERA_FRAME_DEADLINE_MS`, `TESSERA_LOGIN_TTL_MS`,
-`TESSERA_MAX_CONNECTIONS`.
+`TESSERA_MAX_CONNECTIONS`, `TESSERA_STOP_LINGER_MS`.
+
+### Stopping it
+
+On `SIGTERM` the sidecar keeps serving the clients it has and exits with status 0 once none is
+connected, but not before `TESSERA_STOP_LINGER_MS` has passed (default 30000). The wait is for a
+server that is signalled at the same moment and still has requests to finish. Set it to `0` when
+the sidecar is stopped after its clients, as Kubernetes does with a native sidecar container (an
+init container with `restartPolicy: Always`).
 
 ### Running more than one sidecar
 

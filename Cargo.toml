@@ -43,5 +43,9 @@ hkdf = "=0.12.4"
 thiserror = "=1.0.69"
 zeroize = "=1.8.2"  # zero intermediate export_key/session_key copies (opaque-ke FinishResult is not ZeroizeOnDrop)
 
+# The sidecar's SIGTERM handler. Unix only, so the wasm build of the library never sees it.
+[target.'cfg(unix)'.dependencies]
+signal-hook = { version = "=0.4.4", default-features = false, features = ["iterator"] }
+
 [dev-dependencies]
 tempfile = "3"

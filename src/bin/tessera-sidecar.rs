@@ -14,6 +14,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use base64::prelude::*;
 use opaque_ke::{ServerLogin, ServerSetup};
 use rand::RngCore;
+use signal_hook::consts::SIGTERM;
+use signal_hook::iterator::Signals;
 
 use tessera::TesseraError;
 use tessera::login_state::{LoginStateKey, open, seal};
@@ -24,6 +26,10 @@ use tessera::suite::{TesseraCipherSuite, load_server_setup, new_server_setup};
 const DEFAULT_LOGIN_TTL: Duration = Duration::from_secs(60);
 const DEFAULT_FRAME_DEADLINE: Duration = Duration::from_secs(10);
 const DEFAULT_MAX_CONNECTIONS: usize = 256;
+/// How long the sidecar stays after a stop request while no client is connected. An orchestrator
+/// signals every container of a pod at the same moment, and a server that is still draining may
+/// open one more connection, so leaving at once would fail its last requests.
+const DEFAULT_STOP_LINGER: Duration = Duration::from_secs(30);
 
 fn env_duration_ms(key: &str, default: Duration) -> Duration {
     std::env::var(key)
@@ -132,7 +138,10 @@ fn serve(socket_path: &str, setup_path: &str) {
     let frame_deadline = env_duration_ms("TESSERA_FRAME_DEADLINE_MS", DEFAULT_FRAME_DEADLINE);
     let login_ttl = env_duration_ms("TESSERA_LOGIN_TTL_MS", DEFAULT_LOGIN_TTL);
     let max_conns = env_usize("TESSERA_MAX_CONNECTIONS", DEFAULT_MAX_CONNECTIONS);
+    let stop_linger = env_duration_ms("TESSERA_STOP_LINGER_MS", DEFAULT_STOP_LINGER);
     let active = Arc::new(AtomicUsize::new(0));
+    // Before the socket exists, so a stop request can never arrive ahead of its handler.
+    spawn_stopper(Arc::clone(&active), stop_linger);
 
     // Remove a stale socket file from a previous run.
     let _ = std::fs::remove_file(socket_path);
@@ -179,6 +188,29 @@ fn serve(socket_path: &str, setup_path: &str) {
             Err(e) => eprintln!("accept error: {e}"),
         }
     }
+}
+
+/// Exit on SIGTERM, but not while a client may still need the sidecar.
+///
+/// PID 1 of a container never sees a SIGTERM it has no handler for: the kernel drops it, and the
+/// pod then waits out its whole grace period until SIGKILL. The sidecar leaves once `linger` has
+/// passed since the signal and no connection is open. Connected clients are served until they hang
+/// up, which a server does when it exits; a client that never does is ended by that SIGKILL.
+fn spawn_stopper(active: Arc<AtomicUsize>, linger: Duration) {
+    let mut signals = Signals::new([SIGTERM]).expect("register the SIGTERM handler");
+    std::thread::spawn(move || {
+        // Blocks until the first SIGTERM.
+        if signals.forever().next().is_none() {
+            return;
+        }
+        let asked = Instant::now();
+        eprintln!("stop requested: leaving once no client is connected");
+        while asked.elapsed() < linger || active.load(Ordering::SeqCst) > 0 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        eprintln!("tessera-sidecar stopped");
+        std::process::exit(0);
+    });
 }
 
 /// Read one length-prefixed request frame with an idle-friendly, slow-loris-resistant policy:
